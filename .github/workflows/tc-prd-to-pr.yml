@@ -9,9 +9,6 @@ on:
         description: "BrowserStack Test Management project (identifier, e.g. PR-1422)"
         required: false
         default: "PR-1422"
-  push:
-    branches: [main]
-    paths: ["PRD.md"]
 
 concurrency:
   group: tc-prd-to-pr
