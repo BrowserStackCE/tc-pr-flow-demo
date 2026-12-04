@@ -17,6 +17,10 @@ on:
         description: "BrowserStack Test Management project (identifier, e.g. PR-1422)"
         required: false
         default: "PR-1422"
+      tm_folder:
+        description: "Test Management folder (id or path) where the generated case is saved"
+        required: true
+        type: string
 
 concurrency:
   group: tc-prd-to-pr
@@ -39,6 +43,7 @@ jobs:
       # GitHub token used by tc to open the PR
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TC_PROJECT: ${{ inputs.project || 'PR-1422' }}
+      TC_TM_FOLDER: ${{ inputs.tm_folder }}
       # Pin the CLI for reproducible runs (see the CI docs); set both as repo variables.
       TC_PIN_VERSION: ${{ vars.TC_PIN_VERSION }}
       TC_SHA256: ${{ vars.TC_SHA256 }}
@@ -90,6 +95,8 @@ jobs:
           tc workflow run generate \
             --context "subject=Read PRD.md and generate exactly ONE end-to-end test case for the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Generate no other test cases." \
             --input "save-to-tm=true,project=$TC_PROJECT" \
+            --tm-project "$TC_PROJECT" \
+            --tm-folder "$TC_TM_FOLDER" \
             --json --yolo \
             | tee tc-generate.jsonl
 
