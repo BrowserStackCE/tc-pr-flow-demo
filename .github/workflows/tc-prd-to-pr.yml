@@ -5,6 +5,14 @@ name: tc-prd-to-pr
 on:
   workflow_dispatch:
     inputs:
+      browserstack_username:
+        description: "BrowserStack username"
+        required: true
+        type: string
+      browserstack_access_key:
+        description: "BrowserStack access key (masked in logs)"
+        required: true
+        type: string
       project:
         description: "BrowserStack Test Management project (identifier, e.g. PR-1422)"
         required: false
@@ -23,8 +31,8 @@ jobs:
       contents: write
       pull-requests: write
     env:
-      BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
-      BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+      BROWSERSTACK_USERNAME: ${{ inputs.browserstack_username }}
+      BROWSERSTACK_ACCESS_KEY: ${{ inputs.browserstack_access_key }}
       # App credentials for the test (never committed; supplied as repo secrets)
       EMAIL: ${{ secrets.EMAIL }}
       PASSWORD: ${{ secrets.PASSWORD }}
@@ -35,6 +43,14 @@ jobs:
       TC_PIN_VERSION: ${{ vars.TC_PIN_VERSION }}
       TC_SHA256: ${{ vars.TC_SHA256 }}
     steps:
+      # Mask the credentials first so they never appear in logs.
+      # Note: workflow_dispatch input values are visible in the run's event payload;
+      # masking only redacts them from log output.
+      - name: Mask BrowserStack credentials
+        run: |
+          echo "::add-mask::$BROWSERSTACK_USERNAME"
+          echo "::add-mask::$BROWSERSTACK_ACCESS_KEY"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
