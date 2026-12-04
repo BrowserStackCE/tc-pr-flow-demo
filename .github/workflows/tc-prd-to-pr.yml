@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   prd-to-automation:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     timeout-minutes: 40
     # tc pushes a Git reference and opens a pull request.
     permissions:
