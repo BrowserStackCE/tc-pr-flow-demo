@@ -1,0 +1,100 @@
+name: tc-prd-to-pr
+
+# Generates ONE end-to-end test case from PRD.md, then automates it as a
+# Playwright script and raises a pull request (via the Test Companion CLI, `tc`).
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "BrowserStack Test Management project (identifier, e.g. PR-1422)"
+        required: false
+        default: "PR-1422"
+  push:
+    branches: [main]
+    paths: ["PRD.md"]
+
+concurrency:
+  group: tc-prd-to-pr
+  cancel-in-progress: false
+
+jobs:
+  prd-to-automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # tc pushes a Git reference and opens a pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+      BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+      # App credentials for the test (never committed; supplied as repo secrets)
+      EMAIL: ${{ secrets.EMAIL }}
+      PASSWORD: ${{ secrets.PASSWORD }}
+      # GitHub token used by tc to open the PR
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TC_PROJECT: ${{ inputs.project || 'PR-1422' }}
+      # Pin the CLI for reproducible runs (see the CI docs); set both as repo variables.
+      TC_PIN_VERSION: ${{ vars.TC_PIN_VERSION }}
+      TC_SHA256: ${{ vars.TC_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      # GitHub-hosted runners set no Git identity; tc needs one.
+      - name: Configure Git identity
+        run: |
+          git config --global user.email "tc-ci@users.noreply.github.com"
+          git config --global user.name "tc-ci"
+
+      - name: Install tc
+        run: |
+          curl -fsSL -o /tmp/tc-install.sh https://test-companion.browserstack.com/cli/install.sh
+          if [ -n "$TC_PIN_VERSION" ]; then
+            TC_VERSION="$TC_PIN_VERSION" sh /tmp/tc-install.sh
+          else
+            sh /tmp/tc-install.sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sign in to BrowserStack
+        timeout-minutes: 2
+        run: tc auth login
+
+      # Step 1: generate a single E2E test case from PRD.md and save it to Test Management.
+      - name: Generate one E2E test case from PRD.md
+        id: generate
+        run: |
+          tc workflow run generate \
+            --context "subject=Read PRD.md and generate exactly ONE end-to-end test case for the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Generate no other test cases." \
+            --input "save-to-tm=true,project=$TC_PROJECT" \
+            --json --yolo \
+            | tee tc-generate.jsonl
+
+          # Extract the created test case id (TC-<n>) from the JSON output.
+          TC_ID=$(grep -oE 'TC-[0-9]+' tc-generate.jsonl | head -n1 || true)
+          if [ -z "$TC_ID" ]; then
+            echo "::error::No test case id found in tc generate output"
+            exit 1
+          fi
+          echo "tc_id=$TC_ID" >> "$GITHUB_OUTPUT"
+          echo "Generated test case: $TC_ID"
+
+      # Step 2: automate that case as a Playwright script and open a PR (branch tc/automate/<sha>).
+      - name: Automate the test case and raise a PR
+        env:
+          TC_ID: ${{ steps.generate.outputs.tc_id }}
+        run: |
+          tc workflow run automate \
+            --context "cases=$TC_ID" \
+            --input "project=$TC_PROJECT" \
+            --json --yolo \

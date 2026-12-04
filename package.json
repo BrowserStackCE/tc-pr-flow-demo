@@ -1,0 +1,22 @@
+{
+  "name": "mumbai-meetup",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "postinstall": "npm update browserstack-node-sdk"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@percy/cli": "^1.33.1",
+    "@percy/playwright": "^1.1.3-beta.0",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11"
+  },
+  "dependencies": {
+    "browserstack-node-sdk": "^1.81.3"
+  }
+}
