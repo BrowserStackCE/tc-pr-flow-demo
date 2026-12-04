@@ -1,7 +1,8 @@
 name: tc-prd-to-pr
 
-# Generates ONE end-to-end test case from PRD.md, then automates it as a
-# Playwright script and raises a pull request (via the Test Companion CLI, `tc`).
+# Generates ONE end-to-end test case from PRD.md and writes it to a file,
+# automates that file as a Playwright script, then raises a pull request.
+# Uses the Test Companion CLI (`tc`). No Test Management integration.
 on:
   workflow_dispatch:
     inputs:
@@ -13,14 +14,6 @@ on:
         description: "BrowserStack access key (masked in logs)"
         required: true
         type: string
-      project:
-        description: "BrowserStack Test Management project (identifier, e.g. PR-1422)"
-        required: false
-        default: "PR-1422"
-      tm_folder:
-        description: "Test Management folder (id or path) where the generated case is saved"
-        required: true
-        type: string
 
 concurrency:
   group: tc-prd-to-pr
@@ -30,7 +23,6 @@ jobs:
   prd-to-automation:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # tc pushes a Git reference and opens a pull request.
     permissions:
       contents: write
       pull-requests: write
@@ -40,13 +32,10 @@ jobs:
       # App credentials for the test (never committed; supplied as repo secrets)
       EMAIL: ${{ secrets.EMAIL }}
       PASSWORD: ${{ secrets.PASSWORD }}
-      # GitHub token used by tc to open the PR
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TC_PROJECT: ${{ inputs.project || 'PR-1422' }}
-      TC_TM_FOLDER: ${{ inputs.tm_folder }}
-      # Pin the CLI for reproducible runs (see the CI docs); set both as repo variables.
       TC_PIN_VERSION: ${{ vars.TC_PIN_VERSION }}
       TC_SHA256: ${{ vars.TC_SHA256 }}
+      TEST_CASE_FILE: test-cases/prd-e2e.md
     steps:
       # Mask the credentials first so they never appear in logs.
       # Note: workflow_dispatch input values are visible in the run's event payload;
@@ -68,7 +57,7 @@ jobs:
       - name: Install project dependencies
         run: npm ci
 
-      # GitHub-hosted runners set no Git identity; tc needs one.
+      # GitHub-hosted runners set no Git identity; tc and git need one.
       - name: Configure Git identity
         run: |
           git config --global user.email "tc-ci@users.noreply.github.com"
@@ -88,43 +77,54 @@ jobs:
         timeout-minutes: 2
         run: tc auth login
 
-      # Step 1: generate a single E2E test case from PRD.md and save it to Test Management.
-      - name: Generate one E2E test case from PRD.md
-        id: generate
+      # Step 1: generate ONE E2E test case from PRD.md and write it to a file.
+      - name: Generate one E2E test case from PRD.md into a file
         run: |
-          tc generate "Read PRD.md and generate exactly ONE end-to-end test case for the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Generate no other test cases." \
-            --save-to-tm \
-            --tm-project "$TC_PROJECT" \
-            --tm-folder "$TC_TM_FOLDER" \
-            --json --yolo \
-            | tee tc-generate.jsonl
+          mkdir -p test-cases
+          tc --yolo "Read PRD.md and write exactly ONE end-to-end test case to the file $TEST_CASE_FILE (Markdown: title, preconditions, numbered steps, expected results). Cover the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Do not save anything to Test Management. Do not write any other test cases or any test scripts in this step."
 
-          # Extract the created test case id (TC-<n>) from the generate output.
-          TC_ID=$(grep -oE 'TC-[0-9]+' tc-generate.jsonl | head -n1 || true)
-
-          # Fallback: the id may not be printed, so read it back from the target folder
-          # in Test Management and take the highest (most recently created) TC id.
-          if [ -z "$TC_ID" ]; then
-            echo "No TC id in generate output; reading it from the Test Management folder."
-            tc tm cases -p "$TC_PROJECT" -f "$TC_TM_FOLDER" --json > tc-folder-cases.jsonl || true
-            TC_ID=$(grep -oE 'TC-[0-9]+' tc-folder-cases.jsonl | sort -t- -k2 -n | tail -n1 || true)
-          fi
-
-          if [ -z "$TC_ID" ]; then
-            echo "::error::No test case id found in tc generate output or in the Test Management folder"
-            echo "---- tc generate output ----"
-            cat tc-generate.jsonl
+          if [ ! -s "$TEST_CASE_FILE" ]; then
+            echo "::error::Test case file $TEST_CASE_FILE was not created"
             exit 1
           fi
-          echo "tc_id=$TC_ID" >> "$GITHUB_OUTPUT"
-          echo "Generated test case: $TC_ID"
+          echo "---- $TEST_CASE_FILE ----"
+          cat "$TEST_CASE_FILE"
 
-      # Step 2: automate that case as a Playwright script and open a PR (branch tc/automate/<sha>).
-      - name: Automate the test case and raise a PR
-        env:
-          TC_ID: ${{ steps.generate.outputs.tc_id }}
+      # Step 2: automate the test case from the file as a Playwright script in tests/.
+      - name: Automate the test case from the file
         run: |
-          tc workflow run automate \
-            --context "cases=$TC_ID" \
-            --input "project=$TC_PROJECT" \
-            --json --yolo \
+          tc --yolo "Read the test case in $TEST_CASE_FILE and automate it as a Playwright test in the tests/ folder, following the conventions of the existing tests and playwright.config.ts. Read the app login from the EMAIL and PASSWORD environment variables; never hard-code credentials. Run the test and make it pass."
+
+          if [ -z "$(git status --porcelain tests)" ]; then
+            echo "::error::No test script was written under tests/"
+            exit 1
+          fi
+
+      # Step 3: raise a PR with the test case file and the new test script.
+      - name: Open pull request
+        run: |
+          BRANCH="tc/prd-e2e-${GITHUB_RUN_ID}"
+          git checkout -b "$BRANCH"
+          git add "$TEST_CASE_FILE" tests
+          git commit -m "test: add PRD end-to-end test case and Playwright script"
+          git push origin "$BRANCH"
+          gh pr create \
+            --base "${GITHUB_REF_NAME}" \
+            --head "$BRANCH" \
+            --title "test: PRD end-to-end test case and Playwright script" \
+            --body "Generated by Test Companion from PRD.md.
+
+          - Test case: \`$TEST_CASE_FILE\`
+          - Automated script: \`tests/\`
+
+          Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tc-outputs
+          path: |
+            test-cases/
+            tests/
+            playwright-report/
+          if-no-files-found: ignore
