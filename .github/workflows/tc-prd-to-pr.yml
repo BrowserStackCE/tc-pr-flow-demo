@@ -99,10 +99,21 @@ jobs:
             --json --yolo \
             | tee tc-generate.jsonl
 
-          # Extract the created test case id (TC-<n>) from the JSON output.
+          # Extract the created test case id (TC-<n>) from the generate output.
           TC_ID=$(grep -oE 'TC-[0-9]+' tc-generate.jsonl | head -n1 || true)
+
+          # Fallback: the id may not be printed, so read it back from the target folder
+          # in Test Management and take the highest (most recently created) TC id.
           if [ -z "$TC_ID" ]; then
-            echo "::error::No test case id found in tc generate output"
+            echo "No TC id in generate output; reading it from the Test Management folder."
+            tc tm cases -p "$TC_PROJECT" -f "$TC_TM_FOLDER" --json > tc-folder-cases.jsonl || true
+            TC_ID=$(grep -oE 'TC-[0-9]+' tc-folder-cases.jsonl | sort -t- -k2 -n | tail -n1 || true)
+          fi
+
+          if [ -z "$TC_ID" ]; then
+            echo "::error::No test case id found in tc generate output or in the Test Management folder"
+            echo "---- tc generate output ----"
+            cat tc-generate.jsonl
             exit 1
           fi
           echo "tc_id=$TC_ID" >> "$GITHUB_OUTPUT"
