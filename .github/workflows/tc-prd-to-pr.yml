@@ -92,9 +92,8 @@ jobs:
       - name: Generate one E2E test case from PRD.md
         id: generate
         run: |
-          tc workflow run generate \
-            --context "subject=Read PRD.md and generate exactly ONE end-to-end test case for the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Generate no other test cases." \
-            --input "save-to-tm=true,project=$TC_PROJECT" \
+          tc generate "Read PRD.md and generate exactly ONE end-to-end test case for the primary journey: sign in, complete the 5-step quote calculator with Auto and Home cover, verify the quote and bundle discount, then continue to checkout. Generate no other test cases." \
+            --save-to-tm \
             --tm-project "$TC_PROJECT" \
             --tm-folder "$TC_TM_FOLDER" \
             --json --yolo \
