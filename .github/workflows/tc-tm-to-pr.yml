@@ -101,13 +101,56 @@ jobs:
           done
 
       # Step 2 + 3: automate the case(s) and open the PR (branch tc/automate/<sha>).
-      - name: Automate test case(s) and raise a PR
+      - name: Automate test case(s)
+        id: automate
         run: |
+          set +e
           tc workflow run automate \
             --context "cases=$TC_CASES" \
             --input "project=$TC_PROJECT" \
             --json --yolo --max-time 25m \
-            --summary-file tc-automate-summary.md
+            --summary-file tc-automate-summary.md | tee tc-automate.jsonl
+          echo "tc exit code: ${PIPESTATUS[0]}"
+          echo "---- git status after automate ----"
+          git status --short
+          echo "---- branches ----"
+          git branch -a
+          exit 0
+
+      # Fallback: if tc did not open a PR itself (or left changes in the working tree),
+      # commit the generated test(s) and open the PR with gh.
+      - name: Open PR if tc did not
+        run: |
+          HEAD_SHA=$(git rev-parse --short HEAD)
+          EXISTING=$(gh pr list --state open --search "head:tc/automate/" --json number --jq '.[0].number' || true)
+          if [ -n "$EXISTING" ]; then
+            echo "tc already opened PR #$EXISTING"
+            exit 0
+          fi
+
+          if [ -z "$(git status --porcelain tests)" ]; then
+            echo "::error::tc created no test changes under tests/ and no PR was opened. See the tc output above and tc-automate-summary.md."
+            exit 1
+          fi
+
+          BRANCH="tc/automate-tm-${GITHUB_RUN_ID}"
+          git checkout -b "$BRANCH"
+          git add tests
+          git commit -m "test: automate Test Management case(s) $TC_CASES"
+
+          # Preferred: let Test Companion open the PR for the current changes (`tc pr`).
+          # Last resort: push the branch and open the PR with gh.
+          if ! tc pr --yolo; then
+            echo "::warning::tc pr failed; falling back to gh pr create"
+            git push origin "$BRANCH"
+            gh pr create \
+              --base "${GITHUB_REF_NAME}" \
+              --head "$BRANCH" \
+              --title "test: automate Test Management case(s) $TC_CASES" \
+              --body "Automated by Test Companion from Test Management project $TC_PROJECT, case(s): $TC_CASES.
+
+          Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          fi
 
       - name: Publish summary
         if: always()
@@ -120,6 +163,7 @@ jobs:
           name: tc-outputs
           path: |
             tc-automate-summary.md
+            tc-automate.jsonl
             tm-cases/
             playwright-report/
           if-no-files-found: ignore
