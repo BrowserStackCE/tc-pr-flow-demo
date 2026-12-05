@@ -1,0 +1,125 @@
+name: tc-tm-to-pr
+
+# Pulls test case(s) from BrowserStack Test Management, automates them as
+# Playwright script(s), and raises a pull request, using the Test Companion CLI (`tc`).
+# `tc workflow run automate` reads the saved cases, writes + runs each test, and opens
+# the PR itself from a branch named tc/automate/<sha>.
+on:
+  workflow_dispatch:
+    inputs:
+      browserstack_username:
+        description: "BrowserStack username"
+        required: true
+        type: string
+      browserstack_access_key:
+        description: "BrowserStack access key (masked in logs)"
+        required: true
+        type: string
+      project:
+        description: "Test Management project identifier (e.g. PR-1422)"
+        required: true
+        default: "PR-1422"
+        type: string
+      test_case_ids:
+        description: "Comma-separated Test Management case ids to automate (e.g. TC-101,TC-102)"
+        required: true
+        type: string
+
+concurrency:
+  group: tc-tm-to-pr
+  cancel-in-progress: false
+
+jobs:
+  tm-to-automation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # tc pushes a Git reference and opens a pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BROWSERSTACK_USERNAME: ${{ inputs.browserstack_username }}
+      BROWSERSTACK_ACCESS_KEY: ${{ inputs.browserstack_access_key }}
+      # App credentials for the test (never committed; supplied as repo secrets)
+      EMAIL: ${{ secrets.EMAIL }}
+      PASSWORD: ${{ secrets.PASSWORD }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TC_PROJECT: ${{ inputs.project }}
+      TC_CASES: ${{ inputs.test_case_ids }}
+      TC_PIN_VERSION: ${{ vars.TC_PIN_VERSION }}
+      TC_SHA256: ${{ vars.TC_SHA256 }}
+    steps:
+      # Mask the credentials first so they never appear in logs.
+      # Note: workflow_dispatch input values are visible in the run's event payload;
+      # masking only redacts them from log output.
+      - name: Mask BrowserStack credentials
+        run: |
+          echo "::add-mask::$BROWSERSTACK_USERNAME"
+          echo "::add-mask::$BROWSERSTACK_ACCESS_KEY"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      # GitHub-hosted runners set no Git identity; tc needs one to create its reference.
+      - name: Configure Git identity
+        run: |
+          git config --global user.email "tc-ci@users.noreply.github.com"
+          git config --global user.name "tc-ci"
+
+      - name: Install tc
+        run: |
+          curl -fsSL -o /tmp/tc-install.sh https://test-companion.browserstack.com/cli/install.sh
+          if [ -n "$TC_PIN_VERSION" ]; then
+            TC_VERSION="$TC_PIN_VERSION" sh /tmp/tc-install.sh
+          else
+            sh /tmp/tc-install.sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sign in to BrowserStack
+        timeout-minutes: 2
+        run: tc auth login
+
+      # Step 1: pull the case(s) from Test Management (read-only; logged for traceability).
+      - name: Pull test case(s) from Test Management
+        run: |
+          mkdir -p tm-cases
+          tc tm cases -p "$TC_PROJECT" --json > tm-cases/folder-listing.jsonl || true
+          for id in $(echo "$TC_CASES" | tr ',' ' '); do
+            if ! grep -q "$id" tm-cases/folder-listing.jsonl 2>/dev/null; then
+              echo "::notice::$id not found in the project's default listing; automate will fetch it directly."
+            fi
+          done
+
+      # Step 2 + 3: automate the case(s) and open the PR (branch tc/automate/<sha>).
+      - name: Automate test case(s) and raise a PR
+        run: |
+          tc workflow run automate \
+            --context "cases=$TC_CASES" \
+            --input "project=$TC_PROJECT" \
+            --json --yolo --max-time 25m \
+            --summary-file tc-automate-summary.md
+
+      - name: Publish summary
+        if: always()
+        run: |
+          [ -f tc-automate-summary.md ] && cat tc-automate-summary.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tc-outputs
+          path: |
+            tc-automate-summary.md
+            tm-cases/
+            playwright-report/
+          if-no-files-found: ignore
