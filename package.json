@@ -17,6 +17,6 @@
     "@types/node": "^26.6.11"
   },
   "dependencies": {
-    "browserstack-node-sdk": "^1.81.3"
+    "browserstack-node-sdk": "^1.81.12"
   }
 }
